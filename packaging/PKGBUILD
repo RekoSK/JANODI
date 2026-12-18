@@ -1,0 +1,71 @@
+# Maintainer: Andrej (Reko)
+pkgname=janodi
+pkgver=1.0.0
+pkgrel=2
+pkgdesc="A dynamic island for Linux Wayland notifications"
+arch=('x86_64' 'aarch64')
+url="https://rekosk.dev"
+license=('GPL-3.0-only')
+depends=('gtk3' 'gtk-layer-shell' 'wayland')
+makedepends=('cargo' 'pkgconf')
+optdepends=('libnotify: notify-send command for testing')
+provides=('notification-daemon')
+options=('!debug')
+source=(
+  'janodi.service'
+  'dev.rekosk.Janodi.service'
+  'janodi.desktop'
+)
+sha256sums=(
+  '7f19ba84628542cae161a3e3a461a7ef0b166db393ca5a4e4af762e3ebb4175b'
+  '41fd41f9c317e0094766097e50fcb6d83ad3e21b2f043c1a93fab6a445293814'
+  '8f1eb130cf16a24cc69372c8a99750b3148cc048e928d5b2e266c14653ab5270'
+)
+
+build() {
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo build --release --locked --manifest-path "$startdir/../Cargo.toml"
+}
+
+check() {
+  export CARGO_TARGET_DIR="$srcdir/target"
+  cargo test --locked --manifest-path "$startdir/../Cargo.toml"
+}
+
+package() {
+  install -Dm755 "$srcdir/target/release/janodi" "$pkgdir/usr/bin/janodi"
+
+  local project="$startdir/.."
+  local licenses="$pkgdir/usr/share/licenses/$pkgname"
+  install -Dm644 "$project/LICENSE" "$licenses/LICENSE"
+  install -Dm644 "$project/README.md" "$pkgdir/usr/share/doc/$pkgname/README.md"
+  install -dm755 "$licenses/LICENSES"
+  install -m644 "$project"/LICENSES/* "$licenses/LICENSES/"
+
+  # Use notices from the compiler that produced this binary.
+  local sysroot std_notices
+  sysroot=$(rustc --print sysroot)
+  std_notices="$sysroot/share/doc/rust/COPYRIGHT-library.html"
+  if [[ ! -f "$std_notices" && "$sysroot" == /usr ]]; then
+    std_notices=/usr/share/licenses/rust/COPYRIGHT-library.html.rustc
+  fi
+  if [[ -f "$std_notices" ]]; then
+    install -m644 "$std_notices" "$licenses/LICENSES/Rust-standard-library.html"
+    rustc -V > "$licenses/LICENSES/Rust-version.txt"
+  elif [[ "$(rustc -V)" != "$(< "$project/LICENSES/Rust-version.txt")" ]]; then
+    error "Install the standard library copyright notices for the active Rust toolchain."
+    return 1
+  fi
+
+  # Systemd user service + auto-enable for graphical sessions
+  install -Dm644 "$srcdir/janodi.service" "$pkgdir/usr/lib/systemd/user/janodi.service"
+  install -dm755 "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants"
+  ln -s ../janodi.service "$pkgdir/usr/lib/systemd/user/graphical-session.target.wants/janodi.service"
+
+  # D-Bus activation (uses SystemdService on systemd; falls back to Exec= on non-systemd/runit/OpenRC)
+  install -Dm644 "$srcdir/dev.rekosk.Janodi.service" \
+    "$pkgdir/usr/share/dbus-1/services/dev.rekosk.Janodi.service"
+
+  # XDG autostart fallback for non-systemd sessions that process /etc/xdg/autostart
+  install -Dm644 "$srcdir/janodi.desktop" "$pkgdir/etc/xdg/autostart/janodi.desktop"
+}

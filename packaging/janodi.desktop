@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=JANODI
+Comment=Dynamic island notification daemon for Wayland
+Exec=/usr/bin/janodi
+TryExec=/usr/bin/janodi
+Terminal=false
+NoDisplay=true
+X-GNOME-Autostart-enabled=true

@@ -1,0 +1,20 @@
+window.janodi {
+    background-color: transparent;
+}
+
+tooltip,
+tooltip.background {
+    background-color: rgba(38, 22, 13, 0.94);
+    background-image: none;
+    border: 1px solid rgba(255, 209, 168, 0.44);
+    border-radius: 10px;
+    box-shadow: none;
+    color: #fff5eb;
+}
+
+tooltip label {
+    color: #fff5eb;
+    font-size: 12px;
+    padding: 2px 4px;
+    text-shadow: none;
+}
