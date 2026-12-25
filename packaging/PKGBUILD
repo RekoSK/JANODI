@@ -1,7 +1,7 @@
 # Maintainer: Andrej (Reko)
 pkgname=janodi
-pkgver=1.0.0
-pkgrel=2
+pkgver=1.1.0
+pkgrel=1
 pkgdesc="A dynamic island for Linux Wayland notifications"
 arch=('x86_64' 'aarch64')
 url="https://rekosk.dev"

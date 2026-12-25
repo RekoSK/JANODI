@@ -20,6 +20,7 @@ use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use reko_lib::appearance::{lerp_rgb, AppearanceConfig, Palette, Rgb};
 use reko_lib::island_peer::{compute_multi_placement, IslandRole, IslandSlotState, PeerSlot, PlacementConfig};
+use reko_lib::lens::{self, Glass};
 use reko_lib::snake_progress::{SnakeBar, SnakeWave};
 use reko_lib::wayland_blur::{Blur, RegionScratch};
 
@@ -1210,7 +1211,7 @@ impl Island {
     }
 
     fn all_shells_widget_rect(
-        primary: &crate::motion::ShellPose,
+        primary: &Motion<CardView>,
         bubbles: &[ProgressBubble],
         surface_w: i32,
         surface_h: i32,
@@ -1221,16 +1222,26 @@ impl Island {
         }
         let logical_center_x = (f64::from(surface_w) / scale) * 0.5;
         let mut union: Option<(i32, i32, i32, i32)> = None;
-        let add_pose = |acc: &mut Option<(i32, i32, i32, i32)>, pose: crate::motion::ShellPose| {
+        let add_shell = |acc: &mut Option<(i32, i32, i32, i32)>, motion: &Motion<CardView>| {
+            let pose = motion.pose();
             if pose.open <= 0.002 {
                 return;
             }
-            let cx = logical_center_x + pose.x_offset;
-            let pad = SHADOW_GUTTER + 2.0;
-            let x0 = ((cx - pose.width * 0.5 - pad) * scale).floor() as i32;
-            let y0 = ((pose.top_y - pad) * scale).floor() as i32;
-            let x1 = ((cx + pose.width * 0.5 + pad) * scale).ceil() as i32;
-            let y1 = ((pose.top_y + pose.height + pad + 4.0) * scale).ceil() as i32;
+            let (x, y, w, h) = if motion.lift() > 0.0 {
+                motion.lens_shape(logical_center_x).bounds()
+            } else {
+                let pad = SHADOW_GUTTER + 2.0;
+                (
+                    logical_center_x + pose.x_offset - pose.width * 0.5 - pad,
+                    pose.top_y - pad,
+                    pose.width + pad * 2.0,
+                    pose.height + pad * 2.0 + 4.0,
+                )
+            };
+            let x0 = (x * scale).floor() as i32 - 1;
+            let y0 = (y * scale).floor() as i32 - 1;
+            let x1 = ((x + w) * scale).ceil() as i32 + 1;
+            let y1 = ((y + h) * scale).ceil() as i32 + 1;
             let cx0 = x0.clamp(0, surface_w);
             let cy0 = y0.clamp(0, surface_h);
             let cx1 = x1.clamp(0, surface_w);
@@ -1242,9 +1253,9 @@ impl Island {
                 });
             }
         };
-        add_pose(&mut union, *primary);
+        add_shell(&mut union, primary);
         for bubble in bubbles {
-            add_pose(&mut union, bubble.motion.pose());
+            add_shell(&mut union, &bubble.motion);
         }
         union
     }
@@ -1256,7 +1267,7 @@ impl Island {
             self.canvas.queue_draw();
             return;
         }
-        let primary = self.motion.borrow().pose();
+        let primary = self.motion.borrow();
         let bubbles = self.progress_motions.borrow();
         let cur = Self::all_shells_widget_rect(
             &primary,
@@ -2061,7 +2072,7 @@ impl Island {
         let scale = self.content_scale();
         let primary = motion.pose();
         let drawn_rect =
-            Self::all_shells_widget_rect(&primary, &bubbles, surface_w, surface_h, scale);
+            Self::all_shells_widget_rect(&motion, &bubbles, surface_w, surface_h, scale);
         LAST_DRAWN_RECTS.with(|cell| {
             cell.borrow_mut().insert(canvas.as_ptr() as usize, drawn_rect);
         });
@@ -2072,7 +2083,7 @@ impl Island {
                 let any_bubble_open = bubbles.iter().any(|b| b.motion.pose().open > 0.02);
                 if !primary_open && !any_bubble_open {
                     effect.clear();
-                } else if primary_open && !any_bubble_open {
+                } else if primary_open && !any_bubble_open && motion.lift() == 0.0 {
                     let cx = f64::from(surface_w) * 0.5 + primary.x_offset * scale;
                     let w = primary.width * scale;
                     let h = primary.height * scale;
@@ -2081,14 +2092,9 @@ impl Island {
                     effect.update_clamped_rounded_rect(cx, cy, w, h, r, surface_w);
                 } else {
                     effect.update_with_scratch(|scratch| {
-                        if primary_open {
-                            primary.append_surface_region(scratch, surface_w, scale);
-                        }
+                        append_blur_region(&motion, scratch, surface_w, scale);
                         for bubble in bubbles.iter() {
-                            let pose = bubble.motion.pose();
-                            if pose.open > 0.02 {
-                                pose.append_surface_region(scratch, surface_w, scale);
-                            }
+                            append_blur_region(&bubble.motion, scratch, surface_w, scale);
                         }
                     });
                 }
@@ -2133,6 +2139,105 @@ impl Island {
     }
 }
 
+/// Adds the area of one shell, at rest or in motion, to the compositor blur region.
+fn append_blur_region(
+    motion: &Motion<CardView>,
+    scratch: &mut RegionScratch,
+    surface_w: i32,
+    scale: f64,
+) {
+    let pose = motion.pose();
+    if pose.open <= 0.02 {
+        return;
+    }
+    if motion.lift() == 0.0 {
+        pose.append_surface_region(scratch, surface_w, scale);
+    } else {
+        motion
+            .lens_shape(f64::from(surface_w) / scale * 0.5)
+            .region_rows(scale, surface_w, |rect| scratch.push_rect(rect));
+    }
+}
+
+/// Paints a shell in motion: the same material as at rest on a pane that stretches.
+fn draw_lens_shell(
+    cr: &Context,
+    motion: &Motion<CardView>,
+    screen_center_x: f64,
+    palette: &Palette,
+    material: Material,
+    font: &str,
+    keyboard_link: Option<ControlId>,
+) -> Result<(), cairo::Error> {
+    let pose = motion.pose();
+    let shape = motion.lens_shape(screen_center_x);
+    let (rim, rim_alpha, rim_width) =
+        crate::motion::shell_rim(palette, material, motion.critical_mix(), motion.pill_hover());
+    let glass = Glass {
+        fill: palette.ring_fill(),
+        fill_alpha: material.panel_opacity(),
+        rim,
+        rim_alpha,
+        rim_width,
+        rim_offset: -0.5,
+        shadow: palette.shadow,
+        shadow_steps: crate::motion::SHADOW_STEPS.map(|(at, weight)| (at, 2.8, 0.13 * weight)),
+        lift: motion.lift(),
+        opacity: smoothstep(0.0, 0.34, pose.open),
+        gloss: 0.0,
+        bottom_fade: motion.bottom_fade(),
+    };
+    let env_alpha = motion.content_envelope_alpha();
+    lens::shell(cr, &shape, &glass, |cr| {
+        let Some(primary) = motion.faces.last().filter(|_| env_alpha > 0.004) else {
+            return Ok(());
+        };
+        configure_crisp_context(cr);
+        let pop = pose.pop_scale.max(0.05);
+        let (width, height) = (shape.width / pop, shape.height / pop);
+        cr.translate(shape.cx, shape.cy);
+        cr.scale(pop, pop);
+        cr.translate(-shape.cx, -shape.cy);
+        // Compact content stays centred while the pill's height breathes, but it does not follow
+        // the glass down when the card opens.
+        let compact = 1.0 - smoothstep(0.0, 0.2, motion.expand_value());
+        let resting_height = (pose.height / pop).max(CIRCLE_SIZE);
+        let top = shape.cy - height * 0.5 + (height - resting_height) * 0.5 * compact;
+        let last = motion.faces.len() - 1;
+        for (index, face) in motion.faces.iter().enumerate() {
+            let alpha = env_alpha * face.opacity;
+            if alpha > 0.005 {
+                draw_face(
+                    cr,
+                    face,
+                    index == last,
+                    shape.cx,
+                    top,
+                    width,
+                    motion,
+                    palette,
+                    material,
+                    font,
+                    alpha,
+                    keyboard_link.filter(|_| index == last),
+                )?;
+            }
+        }
+        draw_persistent_chrome(
+            cr,
+            &primary.card,
+            shape.cx,
+            top,
+            width,
+            motion,
+            palette,
+            material,
+            font,
+            env_alpha,
+        )
+    })
+}
+
 /// Paints one notification shell (normal stack or a persistent progress bubble) into the
 /// shared layer-shell surface.
 #[allow(clippy::too_many_arguments)]
@@ -2156,6 +2261,19 @@ fn draw_motion_shell(
     cr.save()?;
     configure_crisp_context(cr);
     cr.scale(scale, scale);
+
+    if motion.lift() > 0.0 {
+        draw_lens_shell(
+            cr,
+            motion,
+            screen_center_x,
+            palette,
+            material,
+            font,
+            keyboard_link,
+        )?;
+        return cr.restore();
+    }
 
     pose.draw_shell(
         cr,
@@ -4839,6 +4957,113 @@ mod perf_bench {
         cr.paint().unwrap();
         cr.set_operator(cairo::Operator::Over);
         draw_motion_shell(&cr, motion, surface_w, scale, palette, material, font, None).unwrap();
+    }
+
+    /// Every frame of a pill opening into a card and closing again, with its drawing time.
+    fn lens_frames(scale: f64, mut each: impl FnMut(&Motion<CardView>, &mut ImageSurface, f64)) {
+        let palette = Palette::default();
+        let material = Material { translucency: 60, compositor_blur: true, high_contrast: false };
+        let segments = vec![BodySegment {
+            seq: 1,
+            text: "There are three ready to view.".into(),
+            rich: None,
+        }];
+        let card = make_card("Messages", "Alex", segments, 2, None, (0, 1));
+        let layout = layout_for(&card);
+        let (width, height) = ((900.0 * scale) as i32, (362.0 * scale) as i32);
+        let mut surface = ImageSurface::create(Format::ARgb32, width, height).unwrap();
+        let mut motion = Motion::<CardView>::default();
+        for stage in [Some(Stage::Compact), Some(Stage::Expanded), None] {
+            match stage {
+                Some(stage) => motion.show(card.clone(), stage, layout, 1, true, CardView::same_id),
+                None => motion.close(true),
+            };
+            for _ in 0..400 {
+                let moving = motion.advance(1.0 / 144.0);
+                let started = Instant::now();
+                render_shell(&surface, width, scale, &motion, &palette, material, "Sans");
+                each(&motion, &mut surface, started.elapsed().as_secs_f64() * 1000.0);
+                if !moving {
+                    break;
+                }
+            }
+        }
+        assert!(motion.is_hidden_at_rest());
+    }
+
+    #[test]
+    fn moving_glass_hands_over_to_the_resting_shell_without_a_visible_step() {
+        let mut previous: Option<(bool, Vec<u8>)> = None;
+        let mut handovers = 0;
+        lens_frames(1.2, |motion, surface, _| {
+            let rests = motion.lift() == 0.0;
+            let pixels = surface.data().unwrap().to_vec();
+            if let Some((rested, before)) = &previous
+                && *rested != rests
+                && rests
+            {
+                let step = before.iter().zip(&pixels).map(|(a, b)| a.abs_diff(*b)).max().unwrap();
+                assert!(step <= 32, "shell jumps by {step} when it comes to rest");
+                handovers += 1;
+            }
+            previous = Some((rests, pixels));
+        });
+        assert!(handovers >= 2, "expected the pill and the card to come to rest");
+    }
+
+    #[test]
+    fn blur_region_covers_the_moving_glass_and_little_else() {
+        let scale = 1.2;
+        let mut checked = 0;
+        lens_frames(scale, |motion, surface, _| {
+            if motion.lift() < 0.3 || motion.pose().open < 0.999 {
+                return;
+            }
+            checked += 1;
+            let (width, stride) = (surface.width(), surface.stride() as usize);
+            let mut covered = vec![false; (width * surface.height()) as usize];
+            let mut scratch = RegionScratch::new();
+            append_blur_region(motion, &mut scratch, width, scale);
+            for r in scratch.rectangles() {
+                for y in r.y()..r.y() + r.height() {
+                    for x in r.x()..r.x() + r.width() {
+                        covered[(y * width + x) as usize] = true;
+                    }
+                }
+            }
+            let height = surface.height();
+            let data = surface.data().unwrap();
+            for y in 0..height {
+                for x in 0..width {
+                    let alpha = data[y as usize * stride + x as usize * 4 + 3];
+                    let inside = covered[(y * width + x) as usize];
+                    // The body is far more opaque than its shadow, so alpha tells them apart.
+                    assert!(alpha < 190 || inside, "glass at {x},{y} has no blur");
+                    assert!(alpha > 60 || !inside, "blur at {x},{y} has no glass");
+                }
+            }
+        });
+        assert!(checked > 20);
+    }
+
+    #[test]
+    #[ignore]
+    fn lens_frame_times() {
+        for scale in [1.0, 1.2, 2.0] {
+            let mut times = Vec::new();
+            for _ in 0..4 {
+                lens_frames(scale, |_, _, ms| times.push(ms));
+            }
+            times.sort_by(f64::total_cmp);
+            let mean = times.iter().sum::<f64>() / times.len() as f64;
+            let at = |share: f64| times[((times.len() - 1) as f64 * share) as usize];
+            println!(
+                "scale {scale}: mean {mean:.2} ms, 99% under {:.2} ms, worst {:.2} ms over {} frames",
+                at(0.99),
+                at(1.0),
+                times.len()
+            );
+        }
     }
 
     #[test]

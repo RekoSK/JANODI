@@ -6,11 +6,11 @@ JANODI is a Rust notification daemon for Linux Wayland. It stays hidden until an
 
 ## Install
 
-Download the package for your system from [v1.0.0](https://github.com/RekoSK/JANODI/releases/tag/v1.0.0). These builds are for x86-64 Linux on Wayland with layer-shell support.
+Download the package for your system from [v1.1.0](https://github.com/RekoSK/JANODI/releases/tag/v1.1.0). These builds are for x86-64 Linux on Wayland with layer-shell support.
 
 On Debian 13, run `sudo apt install ./linux-amd64.deb`.
 
-On Arch Linux, run `sudo pacman -U ./janodi-1.0.0-2-x86_64.pkg.tar.zst`.
+On Arch Linux, run `sudo pacman -U ./janodi-1.1.0-1-x86_64.pkg.tar.zst`.
 
 You can also extract `linux-x86_64.tar.gz` and run `./janodi`. The archive uses your system’s GTK 3, gtk-layer-shell, Wayland and glibc 2.39 or newer.
 
