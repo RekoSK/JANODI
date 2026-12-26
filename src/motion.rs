@@ -15,7 +15,7 @@ use reko_lib::island_peer::{
     compute_multi_exit_circle_x_offset, compute_multi_placement, IslandRole, IslandSlotState,
     PeerSlot, PlacementConfig,
 };
-use reko_lib::snake_progress::SnakeMotion;
+use reko_lib::silk_progress::{SilkFlow, SilkMotion};
 use reko_lib::wayland_blur::{clamped_rounded_rect_region, RegionScratch};
 
 pub use reko_lib::appearance::Material;
@@ -397,7 +397,7 @@ pub struct Face<T> {
     enter_progress: f64,
     pub frozen_body_scroll: f64,
     pub frozen_action_scroll: f64,
-    pub progress: SnakeMotion,
+    pub progress: SilkMotion,
     segment_rolls: Vec<(u64, Spring)>,
 }
 
@@ -467,6 +467,8 @@ pub struct Motion<T> {
     /// Pace of the sideways slide, set by whatever caused it.
     slide: SpringTuning,
     lift: Lift,
+    /// Keeps progress bars flat and still for high contrast.
+    pub plain_progress: bool,
 }
 
 impl<T> Default for Motion<T> {
@@ -512,6 +514,7 @@ impl<T> Default for Motion<T> {
             pressed: None,
             slide: SPREAD,
             lift: Lift::default(),
+            plain_progress: false,
         }
     }
 }
@@ -1239,7 +1242,7 @@ impl<T> Motion<T> {
                 enter_progress,
                 frozen_body_scroll: 0.0,
                 frozen_action_scroll: 0.0,
-                progress: SnakeMotion::default(),
+                progress: SilkMotion::default(),
                 segment_rolls: Vec::new(),
             });
 
@@ -1260,11 +1263,18 @@ impl<T> Motion<T> {
         }
 
         if let Some(face) = self.faces.last_mut() {
-            if !animate {
-                face.progress = SnakeMotion::default();
+            if let Some(percent) = layout.progress {
+                let progress = f64::from(percent) / 100.0;
+                // Ribbons flow while there is something left to do, and fold away when it is done.
+                let flow = if percent > 0 && percent < 100 {
+                    SilkFlow::in_progress(Some(progress), animate, self.plain_progress)
+                } else {
+                    SilkFlow::Flat
+                };
+                face.progress.retarget(progress, flow, animate);
+            } else {
+                face.progress = SilkMotion::default();
             }
-            face.progress
-                .retarget(layout.progress.map(|value| f64::from(value) / 100.0), animate);
         }
 
         if self.action_focus.len() != action_count {
@@ -1481,9 +1491,9 @@ impl<T> Motion<T> {
 
         if !closing && self.pill_hold == 0.0 {
             if let Some(face) = self.faces.last_mut() {
-                let wave_running = face.opacity > 0.004
-                    && face.progress.progress().is_some_and(|p| p > 0.0 && p < 1.0);
-                moving |= face.progress.advance(dt_clamped, wave_running);
+                if face.opacity > 0.004 {
+                    moving |= face.progress.advance(dt_clamped);
+                }
             }
         }
 
@@ -1870,6 +1880,37 @@ mod tests {
         assert!(!motion.show(9, Stage::Expanded, snap_layout, 400, false, |a, b| a == b));
         assert_eq!(motion.pose().width, 380.0);
         assert_eq!(motion.pose().height, 150.0);
+    }
+
+    #[test]
+    fn progress_ribbons_flow_until_the_job_is_done() {
+        let layout = |percent| TargetLayout {
+            progress: Some(percent),
+            ..layout(256.0, (420.0, 180.0), 0)
+        };
+        // Whether the island still wants frames once everything else has settled.
+        let settles = |motion: &mut Motion<u32>| (0..720).any(|_| !motion.advance(1.0 / 144.0));
+        let mut motion = Motion::<u32>::default();
+        motion.show(1, Stage::Compact, layout(24), 1_000, true, |a, b| a == b);
+        assert_eq!(motion.faces[0].progress.progress(), Some(0.24));
+        assert!(!settles(&mut motion));
+
+        // Updates glide, and the last one lets the ribbons fold into a full bar.
+        motion.show(1, Stage::Compact, layout(60), 2_000, true, |a, b| a == b);
+        motion.advance(0.05);
+        let shown = motion.faces[0].progress.progress().unwrap();
+        assert!(shown > 0.24 && shown < 0.60);
+        motion.show(1, Stage::Compact, layout(100), 3_000, true, |a, b| a == b);
+        assert!(settles(&mut motion));
+        assert_eq!(motion.faces[0].progress.progress(), Some(1.0));
+
+        // High contrast and reduced motion only move the plain bar.
+        motion.plain_progress = true;
+        motion.show(1, Stage::Compact, layout(30), 4_000, true, |a, b| a == b);
+        assert!(settles(&mut motion));
+        motion.plain_progress = false;
+        motion.show(1, Stage::Compact, layout(40), 5_000, false, |a, b| a == b);
+        assert!(!motion.advance(1.0 / 144.0));
     }
 
     #[test]

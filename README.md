@@ -6,11 +6,11 @@ JANODI is a Rust notification daemon for Linux Wayland. It stays hidden until an
 
 ## Install
 
-Download the package for your system from [v1.1.0](https://github.com/RekoSK/JANODI/releases/tag/v1.1.0). These builds are for x86-64 Linux on Wayland with layer-shell support.
+Download the package for your system from [v1.2.0](https://github.com/RekoSK/JANODI/releases/tag/v1.2.0). These builds are for x86-64 Linux on Wayland with layer-shell support.
 
 On Debian 13, run `sudo apt install ./linux-amd64.deb`.
 
-On Arch Linux, run `sudo pacman -U ./janodi-1.1.0-1-x86_64.pkg.tar.zst`.
+On Arch Linux, run `sudo pacman -U ./janodi-1.2.0-1-x86_64.pkg.tar.zst`.
 
 You can also extract `linux-x86_64.tar.gz` and run `./janodi`. The archive uses your system’s GTK 3, gtk-layer-shell, Wayland and glibc 2.39 or newer.
 
@@ -43,7 +43,7 @@ notify-send -a Discord -i folder "Alex" "3 photos from Camera are ready to view.
 notify-send -a Files -i folder -h int:value:65 "Copying files" "Backing up to the external drive."
 ```
 
-An integer `value` hint sets the snake progress bar in the pill and the expanded card. Send another notification with the same replacement ID to update it in place.
+An integer `value` hint sets the progress bar in the pill and the expanded card. Send another notification with the same replacement ID to update it in place.
 
 Notification bodies support `<b>`, `<i>`, and `<u>` formatting, `<a href="…">` links for HTTP, HTTPS, and mail addresses, and `<img src="…" alt="…"/>` previews from local absolute paths or local file URIs. Previews support PNG, JPEG, and WebP when its Pixbuf loader is installed. On compositors that support on-demand layer focus, click the expanded card's background to focus it, then use Tab and Enter to open a link.
 

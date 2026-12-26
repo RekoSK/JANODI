@@ -21,7 +21,7 @@ use gtk_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use reko_lib::appearance::{lerp_rgb, AppearanceConfig, Palette, Rgb};
 use reko_lib::island_peer::{compute_multi_placement, IslandRole, IslandSlotState, PeerSlot, PlacementConfig};
 use reko_lib::lens::{self, Glass};
-use reko_lib::snake_progress::{SnakeBar, SnakeWave};
+use reko_lib::silk_progress::SilkBar;
 use reko_lib::wayland_blur::{Blur, RegionScratch};
 
 use crate::body::{Link, Part};
@@ -755,6 +755,7 @@ impl Island {
             } else {
                 Stage::Compact
             };
+            bubble.motion.plain_progress = self.flags.get().high_contrast;
             moving |= bubble
                 .motion
                 .show(card, stage, layout, now_us, animate, CardView::same_id);
@@ -781,6 +782,7 @@ impl Island {
             }
             let stack_pos = inbox.stack_position().unwrap_or((0, 1));
             let mut motion = self.motion.borrow_mut();
+            motion.plain_progress = self.flags.get().high_contrast;
             let card = self.build_or_reuse_card(
                 motion.faces.last().map(|f| &f.card),
                 notice,
@@ -3393,26 +3395,22 @@ fn draw_face(
         palette.accent_action
     };
     let shell_left = center_x - unscaled_shell_w * 0.5;
-    let draw_progress = |row: Rect, expansion, opacity| -> Result<(), cairo::Error> {
+    let draw_progress = |row: Rect, height, opacity| -> Result<(), cairo::Error> {
         let Some(percent) = card.progress else {
             return Ok(());
         };
-        let progress = face.progress.progress();
-        let width = row.w - m.progress_label_width - PROGRESS_LABEL_GAP;
-        SnakeBar {
+        SilkBar {
             x: row.x,
             center_y: row.y + row.h * 0.5,
-            width,
-            progress,
-            expansion,
-            wave: SnakeWave::new(expansion, 1.0, progress, width),
-            phase: face.progress.phase(),
+            width: row.w - m.progress_label_width - PROGRESS_LABEL_GAP,
+            height,
             accent,
+            accent_opacity: 0.94,
             track: palette.divider,
-            high_contrast: material.high_contrast,
+            track_opacity: if material.high_contrast { 0.34 } else { 0.16 },
             opacity,
         }
-        .draw(cr)?;
+        .draw(cr, &face.progress)?;
         draw_single_line_cached(
             cr,
             font_family,
@@ -3524,7 +3522,8 @@ fn draw_face(
                 w: m.pill_text_width,
                 h: 14.0,
             },
-            0.0,
+            // The pill leaves little room between its title and its lower edge.
+            4.5,
             pill_alpha,
         )?;
     }
@@ -3753,7 +3752,7 @@ fn draw_face(
                 y: row.y + below_body_offset,
                 ..row
             },
-            1.0,
+            6.0,
             card_alpha,
         )?;
     }
@@ -5087,7 +5086,7 @@ mod perf_bench {
             let surf = ImageSurface::create(Format::ARgb32, px_w, px_h).unwrap();
             let mut gsurf = ImageSurface::create(Format::ARgb32, px_w, px_h).unwrap();
 
-            // 1. compact_progress_snake
+            // 1. compact_progress_silk
             {
                 let card = make_card(
                     "Downloads",
@@ -5100,7 +5099,7 @@ mod perf_bench {
                 let l = layout_for(&card);
                 let mut motion = Motion::<CardView>::default();
                 motion.show(card, Stage::Compact, l, 10, false, CardView::same_id);
-                let name = format!("compact_progress_snake_{scale_tag}");
+                let name = format!("compact_progress_silk_{scale_tag}");
                 results.push(run_bench(&name, 20, 300, |_| {
                     motion.advance(1.0 / 144.0);
                     render_shell(&surf, px_w, scale, &motion, &palette, material, font);
